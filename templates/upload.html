@@ -27,7 +27,67 @@
                    required>
 
             <button type="submit" class="btn btn-primary">Upload</button>
+            <p id="upload-status" class="empty" role="status"></p>
         </form>
     </main>
+    <script>
+    // Send the file straight to Supabase Storage with a one-time signed URL,
+    // so large videos are not limited by the host's request size cap.
+    // Without JavaScript the form still posts to /upload as before.
+    (function () {
+        const form = document.querySelector(".upload-form");
+        const status = document.getElementById("upload-status");
+        const button = form.querySelector("button[type=submit]");
+
+        async function errorText(response) {
+            try {
+                const data = await response.json();
+                return data.detail || response.statusText;
+            } catch (e) {
+                return response.statusText || "Request failed";
+            }
+        }
+
+        form.addEventListener("submit", async function (event) {
+            event.preventDefault();
+            const title = form.title.value.trim();
+            const file = form.file.files[0];
+            if (!title || !file) return;
+
+            button.disabled = true;
+            status.textContent = "Preparing upload...";
+
+            try {
+                const signResponse = await fetch("/upload/sign", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({filename: file.name, size: file.size}),
+                });
+                if (!signResponse.ok) throw new Error(await errorText(signResponse));
+                const signed = await signResponse.json();
+
+                status.textContent = "Uploading " + file.name + "...";
+                const body = new FormData();
+                body.append("cacheControl", "3600");
+                body.append("file", file, signed.stored_name);
+                const putResponse = await fetch(signed.upload_url, {method: "PUT", body: body});
+                if (!putResponse.ok) throw new Error(await errorText(putResponse));
+
+                status.textContent = "Saving...";
+                const doneResponse = await fetch("/upload/complete", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({title: title, stored_name: signed.stored_name}),
+                });
+                if (!doneResponse.ok) throw new Error(await errorText(doneResponse));
+
+                window.location.href = "/";
+            } catch (error) {
+                status.textContent = "Upload failed: " + error.message;
+                button.disabled = false;
+            }
+        });
+    })();
+    </script>
 </body>
 </html>

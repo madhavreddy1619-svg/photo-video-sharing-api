@@ -1,3 +1,5 @@
+# Optional for local runs: copy to config.py (git-ignored).
+# Environment variables with the same names take priority.
 import os
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")

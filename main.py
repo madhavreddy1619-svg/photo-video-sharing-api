@@ -1,4 +1,5 @@
 import mimetypes
+import re
 import uuid
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -14,9 +15,10 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from supabase import create_client
+from pydantic import BaseModel
+from supabase import Client, create_client
 
-from config import (
+from settings import (
     BUCKET_NAME,
     SUPABASE_KEY,
     SUPABASE_URL,
@@ -37,10 +39,33 @@ templates = Jinja2Templates(
     directory=str(BASE_DIR / "templates")
 )
 
-supabase = create_client(
-    SUPABASE_URL.rstrip("/"),
-    SUPABASE_KEY,
+_supabase: Client | None = None
+
+NOT_CONFIGURED_MESSAGE = (
+    "Storage is not connected yet. Set SUPABASE_URL and SUPABASE_KEY "
+    "in the host's environment variables, then redeploy."
 )
+
+
+def is_configured() -> bool:
+    return bool(SUPABASE_URL and SUPABASE_KEY)
+
+
+def get_supabase() -> Client:
+    """Create the Supabase client on first use.
+
+    Creating it lazily lets the app start (and show a clear message) even
+    when the Supabase settings have not been added yet.
+    """
+    global _supabase
+
+    if not is_configured():
+        raise HTTPException(status_code=503, detail=NOT_CONFIGURED_MESSAGE)
+
+    if _supabase is None:
+        _supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+    return _supabase
 
 IMAGE_EXTENSIONS = {
     "png",
@@ -92,6 +117,15 @@ def get_storage_path(media_url: str | None) -> str:
 @app.get("/", response_class=HTMLResponse)
 def gallery(request: Request):
 
+    if not is_configured():
+        return templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context={"media": [], "notice": NOT_CONFIGURED_MESSAGE},
+        )
+
+    supabase = get_supabase()
+
     try:
         response = (
             supabase
@@ -124,6 +158,135 @@ def upload_form(request: Request):
         name="upload.html",
         context={},
     )
+
+
+def check_extension(filename: str) -> tuple[str, str]:
+    extension = Path(filename or "").suffix.lstrip(".").lower()
+
+    if extension not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file format.",
+        )
+
+    return extension, media_type_for(extension)
+
+
+def max_bytes_for(media_type: str) -> int:
+    return MAX_VIDEO_BYTES if media_type == "video" else MAX_IMAGE_BYTES
+
+
+# ---------------------------------------------------------------------------
+# Direct-to-storage uploads
+#
+# Serverless hosts such as Vercel cap a request body at about 4.5 MB, which
+# is too small for most videos. Instead of sending the file through this
+# app, the browser asks for a one-time signed upload URL, sends the file
+# straight to Supabase Storage, and then tells the app to save the record.
+# ---------------------------------------------------------------------------
+
+STORED_NAME_PATTERN = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]+$"
+)
+
+
+class SignUploadRequest(BaseModel):
+    filename: str
+    size: int
+
+
+class CompleteUploadRequest(BaseModel):
+    title: str
+    stored_name: str
+
+
+@app.post("/upload/sign")
+def sign_upload(payload: SignUploadRequest):
+
+    supabase = get_supabase()
+
+    extension, media_type = check_extension(payload.filename)
+    max_bytes = max_bytes_for(media_type)
+
+    if payload.size <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded file is empty.",
+        )
+
+    if payload.size > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                "File exceeds the maximum allowed size "
+                f"({max_bytes // (1024 * 1024)} MB)."
+            ),
+        )
+
+    stored_name = f"{uuid.uuid4()}.{extension}"
+
+    try:
+        signed = supabase.storage.from_(BUCKET_NAME).create_signed_upload_url(
+            stored_name
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not start upload: {exc}",
+        )
+
+    return {
+        "stored_name": stored_name,
+        "upload_url": signed["signed_url"],
+        "media_type": media_type,
+    }
+
+
+@app.post("/upload/complete")
+def complete_upload(payload: CompleteUploadRequest):
+
+    supabase = get_supabase()
+
+    title = payload.title.strip()
+
+    if not title:
+        raise HTTPException(status_code=400, detail="Title is required.")
+
+    if not STORED_NAME_PATTERN.match(payload.stored_name):
+        raise HTTPException(status_code=400, detail="Invalid file name.")
+
+    _, media_type = check_extension(payload.stored_name)
+
+    public_url = (
+        supabase.storage
+        .from_(BUCKET_NAME)
+        .get_public_url(payload.stored_name)
+        .rstrip("?")
+    )
+
+    try:
+        supabase.table(TABLE_NAME).insert(
+            {
+                "title": title,
+                "image_url": public_url,
+                "media_type": media_type,
+            }
+        ).execute()
+
+    except Exception as exc:
+        try:
+            supabase.storage.from_(BUCKET_NAME).remove(
+                [payload.stored_name]
+            )
+        except Exception:
+            pass
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Upload failed: {exc}",
+        )
+
+    return {"ok": True, "url": public_url}
 
 
 async def read_upload_limited(
@@ -162,6 +325,8 @@ async def upload_media(
     title: str = Form(...),
     file: UploadFile = File(...),
 ):
+
+    supabase = get_supabase()
 
     original_name = file.filename or ""
 
@@ -254,6 +419,8 @@ async def upload_media(
 
 @app.post("/delete/{media_id}")
 def delete_media(media_id: int):
+
+    supabase = get_supabase()
 
     try:
         response = (
