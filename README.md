@@ -58,7 +58,7 @@ source .venv/bin/activate
 Use `python3` if your system does not recognize `python`. With the virtual environment active, install the dependencies:
 
 ```bash
-python -m pip install fastapi uvicorn supabase jinja2 python-multipart
+python -m pip install -r requirements.txt
 ```
 
 ### 2. Set up Supabase
@@ -114,7 +114,9 @@ python -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
 | --- | --- | --- |
 | `GET` | `/` | Show the gallery, with higher record IDs first |
 | `GET` | `/upload` | Display the upload form |
-| `POST` | `/upload` | Upload media using multipart fields `title` and `file` |
+| `POST` | `/upload` | Upload media using multipart fields `title` and `file` (small files; hosts like Vercel cap this at ~4.5 MB) |
+| `POST` | `/upload/sign` | Start a direct upload: JSON `filename`, `size`; returns a one-time signed Supabase upload URL |
+| `POST` | `/upload/complete` | Finish a direct upload: JSON `title`, `stored_name`; saves the record |
 | `POST` | `/delete/{media_id}` | Delete a media file and its database record |
 
 Successful uploads and deletions return a `303` redirect to the gallery.
@@ -146,3 +148,17 @@ python diagnose.py
 ```
 
 This script checks your configuration, table access, and storage bucket. It also uploads a temporary image and tries to remove it afterward. Review the output, then upload and delete a sample in the gallery.
+
+## Deploy on Vercel (free)
+
+1. Import this repo at vercel.com/new. Before clicking **Deploy**, open **Environment Variables** and add `SUPABASE_URL` and `SUPABASE_KEY` (Supabase dashboard → Project Settings → API). Then **Deploy**.
+2. Open the site. The upload page sends files straight to Supabase Storage with a signed URL, so videos up to 100 MB work even though Vercel limits a request to about 4.5 MB.
+
+| Variable | Required | Default |
+| --- | --- | --- |
+| `SUPABASE_URL` | Yes | none; the gallery shows a "not connected" notice until set |
+| `SUPABASE_KEY` | Yes | none |
+| `BUCKET_NAME` | No | `photos` |
+| `TABLE_NAME` | No | `photos` |
+
+Make sure the `photos` bucket's file size limit is at least 100 MB if you want large videos.
