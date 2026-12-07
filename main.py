@@ -63,7 +63,17 @@ def get_supabase() -> Client:
         raise HTTPException(status_code=503, detail=NOT_CONFIGURED_MESSAGE)
 
     if _supabase is None:
-        _supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+        try:
+            _supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    f"Could not connect to Supabase ({exc}). Check that "
+                    "SUPABASE_URL looks like https://your-ref.supabase.co "
+                    "and SUPABASE_KEY is a server-side key."
+                ),
+            )
 
     return _supabase
 
@@ -112,6 +122,18 @@ def get_storage_path(media_url: str | None) -> str:
         return unquote(path.split(marker, 1)[1])
 
     return unquote(path.rsplit("/", 1)[-1])
+
+
+@app.exception_handler(Exception)
+async def show_unexpected_error(request: Request, exc: Exception):
+    """Show what went wrong instead of a bare "Internal Server Error"."""
+    from fastapi.responses import PlainTextResponse
+
+    print(f"Unhandled error on {request.url.path}: {exc!r}")
+    return PlainTextResponse(
+        f"Something went wrong: {type(exc).__name__}: {exc}",
+        status_code=500,
+    )
 
 
 @app.get("/", response_class=HTMLResponse)
