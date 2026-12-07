@@ -12,6 +12,9 @@
         <a href="/upload" class="btn btn-primary">Upload media</a>
     </header>
     <main>
+        {% if notice %}
+            <p class="empty">{{ notice }}</p>
+        {% endif %}
         {% if media %}
             <div class="gallery">
                 {% for item in media %}
@@ -32,7 +35,7 @@
                     </div>
                 {% endfor %}
             </div>
-        {% else %}
+        {% elif not notice %}
             <p class="empty">Nothing here yet. Upload your first photo or video.</p>
         {% endif %}
     </main>

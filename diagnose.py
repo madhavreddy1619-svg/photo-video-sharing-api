@@ -1,7 +1,7 @@
 import base64
 import uuid
 
-from config import (
+from settings import (
     SUPABASE_URL,
     SUPABASE_KEY,
     BUCKET_NAME,
